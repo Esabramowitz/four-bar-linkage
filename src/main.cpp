@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <util/atomic.h>
 
 void updateMotorPosition();
 void printStateToSerial();
@@ -26,6 +27,7 @@ const int WAIT = 5;
 // Start the state machine in calibration state:
 int  state = CALIBRATE;
 int old_state = CALIBRATE;
+bool limitWasPressed = false;
 
 //** Computation of position and velocity: **//
 // CONSTANTS: 
@@ -44,25 +46,33 @@ long previousVelCompTime   = 0; // [microseconds] System clock value the last ti
 //** High-level behavior of the controller:  **//
 // CONSTANTS:
 // Target positions:
-const int CALIBRATION_VOLTAGE     =  7;                 // [Volt] Motor voltage used during the calibration process
+const int CALIBRATION_VOLTAGE     =  9;                 // [Volt] Motor voltage used during the calibration process
 const int FIRST_BUTTON_POSITION   =  0;                 // [encoder counts] Motor position corresponding to first button position
-const int SECOND_BUTTON_POSITION  =  -907;  //-907               // [encoder counts] Motor position corresponding to second button position
-const int THIRD_BUTTON_POSITION   =  -1450; //-1410                // [encoder counts] Motor position corresponding to third button position
+const int SECOND_BUTTON_POSITION  =  -1000;  //-907               // [encoder counts] Motor position corresponding to second button position
+const int THIRD_BUTTON_POSITION   =  -1500; //-1410                // [encoder counts] Motor position corresponding to third button position
 const int LOWER_BOUND         = 0;              // [encoder counts] Position of the left end stop
 const int UPPER_BOUND         = THIRD_BUTTON_POSITION;  // [encoder counts] Position of the right end stop
 const int TARGET_BAND         = 20;                      // [encoder counts] "Close enough" range when moving towards a target.
 // Timing:
-const long  WAIT_TIME         = 1000000; // [microseconds] Time waiting at each location
+const long  WAIT_TIME         = 100000; // [microseconds] Time waiting at each location
+constexpr int FAR_END_MIN_POSITION = -1350;
+constexpr float FAR_END_DRIVE_VOLTAGE = -6.0f;
+constexpr unsigned long FAR_END_STALL_US = 500000;
+constexpr unsigned long BUTTON_PRESS_US = 200000;
 // VARIABLES:
 unsigned long startWaitTime; // [microseconds] System clock value at the moment the WAIT state started
+bool buttonPressPending = false;
+bool farEndStallTiming = false;
+unsigned long farEndStallStartedAt = 0;
+int farEndStallPosition = 0;
 
 //** PID Controller  **//
 // CONSTANTS:
-const float KP             = 0.03;  // [Volt / encoder counts] P-Gain
-const float KD             = 0.0025;  // [Volt * seconds / encoder counts] D-Gain
-const float KI             = 0.02; // [Volt / (encoder counts * seconds)] I-Gain
+const float KP             = 0.03; //0.03    // [Volt / encoder counts] P-Gain
+const float KD             = 0.015; //0.003  // [Volt * seconds / encoder counts] D-Gain
+const float KI             = 0.02; // 0.02   // [Volt / (encoder counts * seconds)] I-Gain
 const float SUPPLY_VOLTAGE = 12.0;  // [Volt] Supply voltage at the HBridge
-const float BASE_CMD       = 1;   // [Volt] Voltage needed to overcome friction
+const float BASE_CMD       = 1;   // [Volt] Vowltage needed to overcome friction
 // VARIABLES:
 int  targetPosition  = 0;   // [encoder counts] desired motor position
 float positionError  = 0;   // [encoder counts] Position error
@@ -89,6 +99,7 @@ const int PIN_NRL_LIMIT_SWITCH    = 8;
 const int PIN_NR_PWM_OUTPUT       = 11;  // ENA on the H-bridge
 const int PIN_NR_PWM_DIRECTION_1  = 12;  // IN1 on the H-bridge
 const int PIN_NR_PWM_DIRECTION_2  = 13;  // IN2 on the H-bridge
+const int PIN_NR_SOLENOID         = A4;
 // End of CONSTANTS AND GLOBAL VARIABLES
 
 
@@ -98,6 +109,9 @@ const int PIN_NR_PWM_DIRECTION_2  = 13;  // IN2 on the H-bridge
 // each powerup or reset of the Arduino board:                                          //
 //////////////////////////////////////////////////////////////////////////////////////////
 void setup() {
+  digitalWrite(PIN_NR_SOLENOID, LOW);
+  pinMode(PIN_NR_SOLENOID, OUTPUT);
+
   // Declare which digital pins are inputs and which are outputs:
   pinMode(PIN_NR_ENCODER_A,        INPUT);
   pinMode(PIN_NR_ENCODER_B,        INPUT); 
@@ -131,6 +145,24 @@ void setup() {
 // allowing your program to sense and respond. Use it to actively control the Arduino board.  //
 //////////////////////////////////////////////////////////////////////////////////////////////// 
 void loop() {
+  // Re-zero once per switch press outside the normal homing state.
+  const bool limitPressed = digitalRead(PIN_NRL_LIMIT_SWITCH) == HIGH;
+  const bool limitJustPressed = limitPressed && !limitWasPressed;
+  limitWasPressed = limitPressed;
+
+  if (state != CALIBRATE && limitJustPressed) {
+    buttonPressPending = false;
+    digitalWrite(PIN_NR_SOLENOID, LOW);
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+      motorPosition = 0;
+    }
+
+    previousMotorPosition = 0;
+    previousVelCompTime = micros();
+    motorVelocity = 0;
+    integralError = 0;
+  }
+
   // Determine the duration it took to execute the last loop. This time is used 
   // for integration and for monitoring the loop time via the serial monitor.
   executionDuration = micros() - lastExecutionTime;
@@ -196,6 +228,7 @@ void loop() {
         //Tranistion into WAIT state
         //Record which state you came from
         old_state = FIRST_BUTTON;
+        buttonPressPending = true;
         state = WAIT;
         
       } 
@@ -217,6 +250,7 @@ void loop() {
         startWaitTime = micros();
         //Tranistion into WAIT state
         old_state = SECOND_BUTTON;
+        buttonPressPending = true;
         state = WAIT;
         
       } 
@@ -227,28 +261,78 @@ void loop() {
     // In the THIRD_BUTTON state, we move the button-pressing mechanism to the THIRD_BUTTON_POSITION 
     // Once the position is reached (with some error) and the motor stops turning, we know that we are at
     // the third button position.
-    case THIRD_BUTTON:
+    case THIRD_BUTTON: {
       // Set the target position to the third button position:
       targetPosition = THIRD_BUTTON_POSITION;
 
+      int position;
+      ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        position = motorPosition;
+      }
+      const unsigned long now = micros();
+      // desiredVoltage is the drive command from the previous loop.
+      if (position <= FAR_END_MIN_POSITION &&
+          desiredVoltage <= FAR_END_DRIVE_VOLTAGE && motorVelocity == 0) {
+        if (!farEndStallTiming || position != farEndStallPosition) {
+          farEndStallTiming = true;
+          farEndStallStartedAt = now;
+          farEndStallPosition = position;
+        } else if (now - farEndStallStartedAt >= FAR_END_STALL_US) {
+          analogWrite(PIN_NR_PWM_OUTPUT, 0);
+          ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+            motorPosition = THIRD_BUTTON_POSITION;
+          }
+          previousMotorPosition = THIRD_BUTTON_POSITION;
+          previousVelCompTime = now;
+          motorVelocity = 0;
+          integralError = 0;
+          desiredVoltage = 0;
+          motorCommand = 0;
+          farEndStallTiming = false;
+          startWaitTime = now;
+          old_state = THIRD_BUTTON;
+          state = WAIT;
+          Serial.println(F("Far-end stall. Encoder set to button 3 position."));
+          return;
+        }
+      } else {
+        farEndStallTiming = false;
+      }
+
       // Decide what to do next:
-      if (motorPosition>=targetPosition-TARGET_BAND && motorPosition<=targetPosition+TARGET_BAND && motorVelocity==0) {
+      if (position >= targetPosition - TARGET_BAND &&
+          position <= targetPosition + TARGET_BAND && motorVelocity == 0) {
+        farEndStallTiming = false;
         // We reached the button.  
         // Start waiting timer:
         startWaitTime = micros();
         //Tranistion into WAIT state
         old_state = THIRD_BUTTON;
+        buttonPressPending = true;
         state = WAIT;
         
       } 
       // Otherwise we continue moving towards the third button.
       break;
+    }
       
 
-    case WAIT:
-      
-      
-        if (micros()-startWaitTime>WAIT_TIME){
+    case WAIT: {
+        const unsigned long waitElapsed = micros() - startWaitTime;
+        if (buttonPressPending) {
+          int position;
+          ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+            position = motorPosition;
+          }
+          if (waitElapsed >= BUTTON_PRESS_US ||
+              position < targetPosition - TARGET_BAND ||
+              position > targetPosition + TARGET_BAND) {
+            buttonPressPending = false;
+          }
+        }
+        digitalWrite(PIN_NR_SOLENOID, buttonPressPending ? HIGH : LOW);
+
+        if (!buttonPressPending && waitElapsed > WAIT_TIME){
 
           if (old_state == CALIBRATE){
             Serial.println("State transition from CALIBRATE to FIRST_BUTTON");
@@ -272,13 +356,15 @@ void loop() {
             state = CALIBRATE;
           }
         }
-    break;    
+      break;
+    }
    
     //****************************************************************************//
     // We should never reach the next bit of code, which would mean that the state
     // we are currently in doesn't exist.  So if it happens, throw an error and 
     // stop the program:
-    default: 
+    default:
+      digitalWrite(PIN_NR_SOLENOID, LOW);
       Serial.println("Statemachine reached at state that it cannot handle.  ABORT!!!!");
       Serial.print("Found the following unknown state: ");
       Serial.println(state);
