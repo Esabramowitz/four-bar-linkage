@@ -44,13 +44,13 @@ long previousVelCompTime   = 0; // [microseconds] System clock value the last ti
 //** High-level behavior of the controller:  **//
 // CONSTANTS:
 // Target positions:
-const int CALIBRATION_VOLTAGE     =  6;                 // [Volt] Motor voltage used during the calibration process
+const int CALIBRATION_VOLTAGE     =  7;                 // [Volt] Motor voltage used during the calibration process
 const int FIRST_BUTTON_POSITION   =  0;                 // [encoder counts] Motor position corresponding to first button position
-const int SECOND_BUTTON_POSITION  =  -700;                 // [encoder counts] Motor position corresponding to second button position
-const int THIRD_BUTTON_POSITION   =  -1400;                 // [encoder counts] Motor position corresponding to third button position
+const int SECOND_BUTTON_POSITION  =  -907;  //-907               // [encoder counts] Motor position corresponding to second button position
+const int THIRD_BUTTON_POSITION   =  -1450; //-1410                // [encoder counts] Motor position corresponding to third button position
 const int LOWER_BOUND         = 0;              // [encoder counts] Position of the left end stop
 const int UPPER_BOUND         = THIRD_BUTTON_POSITION;  // [encoder counts] Position of the right end stop
-const int TARGET_BAND         = 5;                      // [encoder counts] "Close enough" range when moving towards a target.
+const int TARGET_BAND         = 20;                      // [encoder counts] "Close enough" range when moving towards a target.
 // Timing:
 const long  WAIT_TIME         = 1000000; // [microseconds] Time waiting at each location
 // VARIABLES:
@@ -58,11 +58,11 @@ unsigned long startWaitTime; // [microseconds] System clock value at the moment 
 
 //** PID Controller  **//
 // CONSTANTS:
-const float KP             = .004;  // [Volt / encoder counts] P-Gain
-const float KD             = 0;  // [Volt * seconds / encoder counts] D-Gain
-const float KI             = 0; // [Volt / (encoder counts * seconds)] I-Gain
+const float KP             = 0.03;  // [Volt / encoder counts] P-Gain
+const float KD             = 0.0025;  // [Volt * seconds / encoder counts] D-Gain
+const float KI             = 0.02; // [Volt / (encoder counts * seconds)] I-Gain
 const float SUPPLY_VOLTAGE = 12.0;  // [Volt] Supply voltage at the HBridge
-const float BASE_CMD       = 0;   // [Volt] Voltage needed to overcome friction
+const float BASE_CMD       = 1;   // [Volt] Voltage needed to overcome friction
 // VARIABLES:
 int  targetPosition  = 0;   // [encoder counts] desired motor position
 float positionError  = 0;   // [encoder counts] Position error
