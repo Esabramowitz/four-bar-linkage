@@ -5,7 +5,7 @@ constexpr uint8_t MOTOR_IN1_PIN = 12;
 constexpr uint8_t MOTOR_IN2_PIN = 13;
 
 constexpr int MAX_PWM = 255;
-constexpr unsigned long PWM_STEP_MS = 10;
+constexpr unsigned long PWM_STEP_MS = 1;
 
 void rampMotor() {
   for (int pwm = 0; pwm <= MAX_PWM; ++pwm) {
