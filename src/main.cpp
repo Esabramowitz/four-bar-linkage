@@ -46,17 +46,16 @@ long previousVelCompTime   = 0; // [microseconds] System clock value the last ti
 //** High-level behavior of the controller:  **//
 // CONSTANTS:
 // Target positions:
-const int CALIBRATION_VOLTAGE     =  9;                 // [Volt] Motor voltage used during the calibration process
+const int CALIBRATION_VOLTAGE     =  8;                 // [Volt] Motor voltage used during the calibration process
 const int FIRST_BUTTON_POSITION   =  0;                 // [encoder counts] Motor position corresponding to first button position
-const int SECOND_BUTTON_POSITION  =  -1000;  //-907               // [encoder counts] Motor position corresponding to second button position
-const int THIRD_BUTTON_POSITION   =  -1500; //-1410                // [encoder counts] Motor position corresponding to third button position
+const int SECOND_BUTTON_POSITION  =  -880;  //-907               // [encoder counts] Motor position corresponding to second button position
+const int THIRD_BUTTON_POSITION   =  -1400; //-1410                // [encoder counts] Motor position corresponding to third button position
 const int LOWER_BOUND         = 0;              // [encoder counts] Position of the left end stop
 const int UPPER_BOUND         = THIRD_BUTTON_POSITION;  // [encoder counts] Position of the right end stop
-const int TARGET_BAND         = 20;                      // [encoder counts] "Close enough" range when moving towards a target.
+const int TARGET_BAND         = 15;                      // [encoder counts] "Close enough" range when moving towards a target.
 // Timing:
-const long  WAIT_TIME         = 100000; // [microseconds] Time waiting at each location
-constexpr int FAR_END_MIN_POSITION = -1350;
-constexpr float FAR_END_DRIVE_VOLTAGE = -6.0f;
+constexpr int FAR_END_MIN_POSITION = THIRD_BUTTON_POSITION + 100;
+constexpr int THIRD_BUTTON_ALIGNED_POSITION = -1360; // Observed count before far-end re-zero
 constexpr unsigned long FAR_END_STALL_US = 500000;
 constexpr unsigned long BUTTON_PRESS_US = 200000;
 // VARIABLES:
@@ -68,11 +67,11 @@ int farEndStallPosition = 0;
 
 //** PID Controller  **//
 // CONSTANTS:
-const float KP             = 0.03; //0.03    // [Volt / encoder counts] P-Gain
-const float KD             = 0.015; //0.003  // [Volt * seconds / encoder counts] D-Gain
+const float KP             = 0.06; //0.03    // [Volt / encoder counts] P-Gain
+const float KD             = 0.002; //0.003  // [Volt * seconds / encoder counts] D-Gain
 const float KI             = 0.02; // 0.02   // [Volt / (encoder counts * seconds)] I-Gain
 const float SUPPLY_VOLTAGE = 12.0;  // [Volt] Supply voltage at the HBridge
-const float BASE_CMD       = 1;   // [Volt] Vowltage needed to overcome friction
+const float BASE_CMD       = 4;   // [Volt] Voltage needed to overcome friction
 // VARIABLES:
 int  targetPosition  = 0;   // [encoder counts] desired motor position
 float positionError  = 0;   // [encoder counts] Position error
@@ -86,9 +85,9 @@ unsigned long lastExecutionTime = 0;  // [microseconds] System clock value at th
 
 // Gravity Compensation Lookup Table: 
 // CONSTANTS: 
-const float FF_BALANCED_POSITION   = 0;  // [encoder counts] Position at which the device is fully balanced. 
-const float FF_VOLTAGE_LOWER_BOUND = 0; // [Volt] Voltage to be applied at the left endstop 
-const float FF_VOLTAGE_UPPER_BOUND = 0; // [Volt] Voltage to be applied at the right endstop 
+const float FF_BALANCED_POSITION   = -700.0f; // [encoder counts] Zero gravity compensation
+const float FF_VOLTAGE_LOWER_BOUND = 0.0f;   // [Volt] Compensation at home (0 counts)
+const float FF_VOLTAGE_UPPER_BOUND = 0.0f;   // [Volt] Compensation at button 3
 
 
 //** Pin assignment: **//
@@ -100,6 +99,23 @@ const int PIN_NR_PWM_OUTPUT       = 11;  // ENA on the H-bridge
 const int PIN_NR_PWM_DIRECTION_1  = 12;  // IN1 on the H-bridge
 const int PIN_NR_PWM_DIRECTION_2  = 13;  // IN2 on the H-bridge
 const int PIN_NR_SOLENOID         = A4;
+constexpr unsigned long SELECTOR_DEBOUNCE_MS = 25;
+
+struct ButtonSelector {
+  uint8_t pin;
+  int requestedState;
+  int target;
+  bool lastReading;
+  bool stableReading;
+  unsigned long changedAt;
+};
+
+ButtonSelector buttonSelectors[] = {
+  {A0, FIRST_BUTTON, FIRST_BUTTON_POSITION, LOW, LOW, 0},   // Blue
+  {A1, SECOND_BUTTON, SECOND_BUTTON_POSITION, LOW, LOW, 0}, // Red
+  {A2, THIRD_BUTTON, THIRD_BUTTON_POSITION, LOW, LOW, 0},   // Yellow
+};
+const ButtonSelector* activeButton = nullptr;
 // End of CONSTANTS AND GLOBAL VARIABLES
 
 
@@ -111,6 +127,9 @@ const int PIN_NR_SOLENOID         = A4;
 void setup() {
   digitalWrite(PIN_NR_SOLENOID, LOW);
   pinMode(PIN_NR_SOLENOID, OUTPUT);
+  for (const auto& selector : buttonSelectors) {
+    pinMode(selector.pin, INPUT); // The playing field drives both HIGH and LOW.
+  }
 
   // Declare which digital pins are inputs and which are outputs:
   pinMode(PIN_NR_ENCODER_A,        INPUT);
@@ -145,7 +164,25 @@ void setup() {
 // allowing your program to sense and respond. Use it to actively control the Arduino board.  //
 //////////////////////////////////////////////////////////////////////////////////////////////// 
 void loop() {
-  // Re-zero once per switch press outside the normal homing state.
+  const unsigned long nowMs = millis();
+  const ButtonSelector* requestedButton = nullptr;
+  for (auto& selector : buttonSelectors) {
+    const bool reading = digitalRead(selector.pin);
+    if (reading != selector.lastReading) {
+      selector.lastReading = reading;
+      selector.changedAt = nowMs;
+    }
+    if (reading != selector.stableReading &&
+        nowMs - selector.changedAt >= SELECTOR_DEBOUNCE_MS) {
+      selector.stableReading = reading;
+    }
+    // If several lines are active, use the first in A0, A1, A2 order.
+    if (!requestedButton && selector.stableReading == HIGH) {
+      requestedButton = &selector;
+    }
+  }
+
+  // Hold the encoder at home while the limit switch is pressed.
   const bool limitPressed = digitalRead(PIN_NRL_LIMIT_SWITCH) == HIGH;
   const bool limitJustPressed = limitPressed && !limitWasPressed;
   limitWasPressed = limitPressed;
@@ -153,6 +190,10 @@ void loop() {
   if (state != CALIBRATE && limitJustPressed) {
     buttonPressPending = false;
     digitalWrite(PIN_NR_SOLENOID, LOW);
+    integralError = 0;
+  }
+
+  if (limitPressed) {
     ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
       motorPosition = 0;
     }
@@ -160,7 +201,21 @@ void loop() {
     previousMotorPosition = 0;
     previousVelCompTime = micros();
     motorVelocity = 0;
+  }
+
+  // Homing establishes the encoder reference before field signals can move the motor.
+  if (state != CALIBRATE && requestedButton != activeButton) {
+    digitalWrite(PIN_NR_SOLENOID, LOW);
+    buttonPressPending = false;
+    farEndStallTiming = false;
     integralError = 0;
+    activeButton = requestedButton;
+    if (activeButton) {
+      state = activeButton->requestedState;
+      targetPosition = activeButton->target;
+    } else {
+      state = WAIT;
+    }
   }
 
   // Determine the duration it took to execute the last loop. This time is used 
@@ -186,17 +241,14 @@ void loop() {
   switch (state) {
     //****************************************************************************//
     // In the CALIBRATE state, we move the mechanism to a position outside of the 
-    // work space (towards the limit switch).  Once the limit switch is on and 
-    // the motor stopped turning, we know that we are against the end stop
+    // work space (towards the limit switch). A pressed switch establishes home.
     case CALIBRATE:
       // We don't have to do anything here since this state is only used to set
       // a fixed output voltage.  This happens further below (search CALIBRATION_VOLTAGE to see where)
       
       // Decide what to do next:
-      if (digitalRead(PIN_NRL_LIMIT_SWITCH)==HIGH && motorVelocity==0) { 
-        // We reached the endstop.  Update the motor position to the limit:
-        // (NOTE: If the limit switch is on the right, this must be UPPER_BOUND)
-        motorPosition = LOWER_BOUND;  
+      if (limitPressed) {
+        // The switch check above has already zeroed the encoder.
         // Reset the error integrator:
         integralError = 0;
 
@@ -270,14 +322,13 @@ void loop() {
         position = motorPosition;
       }
       const unsigned long now = micros();
-      // desiredVoltage is the drive command from the previous loop.
-      if (position <= FAR_END_MIN_POSITION &&
-          desiredVoltage <= FAR_END_DRIVE_VOLTAGE && motorVelocity == 0) {
+      if (position <= FAR_END_MIN_POSITION && motorVelocity == 0) {
         if (!farEndStallTiming || position != farEndStallPosition) {
           farEndStallTiming = true;
           farEndStallStartedAt = now;
           farEndStallPosition = position;
         } else if (now - farEndStallStartedAt >= FAR_END_STALL_US) {
+          const bool aligned = abs(position - THIRD_BUTTON_ALIGNED_POSITION) <= TARGET_BAND;
           analogWrite(PIN_NR_PWM_OUTPUT, 0);
           ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
             motorPosition = THIRD_BUTTON_POSITION;
@@ -291,8 +342,13 @@ void loop() {
           farEndStallTiming = false;
           startWaitTime = now;
           old_state = THIRD_BUTTON;
+          buttonPressPending = aligned;
           state = WAIT;
-          Serial.println(F("Far-end stall. Encoder set to button 3 position."));
+          if (aligned) {
+            Serial.println(F("Far-end stall. Encoder set to button 3 position. Press scheduled."));
+          } else {
+            Serial.println(F("Far-end stall. Encoder set to button 3 position. Press skipped."));
+          }
           return;
         }
       } else {
@@ -332,30 +388,6 @@ void loop() {
         }
         digitalWrite(PIN_NR_SOLENOID, buttonPressPending ? HIGH : LOW);
 
-        if (!buttonPressPending && waitElapsed > WAIT_TIME){
-
-          if (old_state == CALIBRATE){
-            Serial.println("State transition from CALIBRATE to FIRST_BUTTON");
-            state = FIRST_BUTTON;
-            motorPosition = LOWER_BOUND; //ensure motor position is 0 before moving to next state
-          }
-          
-          if (old_state == FIRST_BUTTON){
-            Serial.println("State transition from FIRST_BUTTON to SECOND_BUTTON");
-            state = SECOND_BUTTON;
-            motorPosition = LOWER_BOUND;  //ensure motor position is 0 before moving to next state
-          }
-
-          if (old_state == SECOND_BUTTON){
-            Serial.println("State transition from SECOND_BUTTON to THIRD_BUTTON");
-            state = THIRD_BUTTON;
-          }
-
-          if (old_state == THIRD_BUTTON){
-            Serial.println("State transition from THIRD_BUTTON to FIRST_BUTTON");
-            state = CALIBRATE;
-          }
-        }
       break;
     }
    
@@ -405,18 +437,23 @@ void loop() {
     }
 
     
-    /*
     // Gravity compensation lookup.  Here we record which voltage we need
     // to keep the device balanced at the left and at the right, and note 
     // where it is balanced passively.  The feedforward value is determined
     // by linear interpolation between these three points.
-    if (motorPosition<FF_BALANCED_POSITION) {
-        desiredVoltage = desiredVoltage + (FF_BALANCED_POSITION-motorPosition)/(FF_BALANCED_POSITION-LOWER_BOUND)*FF_VOLTAGE_LOWER_BOUND;
+    int gravityPosition;
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+      gravityPosition = motorPosition;
     }
-    if (motorPosition>FF_BALANCED_POSITION) {
-        desiredVoltage = desiredVoltage + (motorPosition-FF_BALANCED_POSITION)/(UPPER_BOUND-FF_BALANCED_POSITION)*FF_VOLTAGE_UPPER_BOUND;
+    const float offset = gravityPosition - FF_BALANCED_POSITION;
+    if (LOWER_BOUND != FF_BALANCED_POSITION) {
+      const float fraction = offset / (LOWER_BOUND - FF_BALANCED_POSITION);
+      desiredVoltage += constrain(fraction, 0.0f, 1.0f) * FF_VOLTAGE_LOWER_BOUND;
     }
-    */
+    if (UPPER_BOUND != FF_BALANCED_POSITION) {
+      const float fraction = offset / (UPPER_BOUND - FF_BALANCED_POSITION);
+      desiredVoltage += constrain(fraction, 0.0f, 1.0f) * FF_VOLTAGE_UPPER_BOUND;
+    }
     
     // Anti-Wind-Up
     if (abs(desiredVoltage)>SUPPLY_VOLTAGE) {
@@ -436,8 +473,9 @@ void loop() {
       // ||(state==WAIT && old_state == CALIBRATE)||(state == FIRST_BUTTON)||(state==WAIT && old_state == FIRST_BUTTON)) {
       desiredVoltage = CALIBRATION_VOLTAGE;         
   }
-    if ((state == WAIT) && (old_state == CALIBRATE)){
+    if (state == WAIT && !activeButton) {
       desiredVoltage = 0;
+      integralError = 0;
       } 
 
   
@@ -492,6 +530,10 @@ void updateMotorPosition() {
   // encoderStatus is truncated to only contain the rightmost 4 bits by  using a 
   // bitwise AND operator on mstatus and 15(=1111):
   encoderStatus &= 15;
+  // Track encoder phases while pressed so counting resumes on release.
+  if (digitalRead(PIN_NRL_LIMIT_SWITCH) == HIGH) {
+    return;
+  }
   if (encoderStatus==2 || encoderStatus==4 || encoderStatus==11 || encoderStatus==13) {
     // the encoder status matches a bit pattern that requires counting up by one
     motorPosition++;         // increase the encoder count by one
@@ -542,8 +584,8 @@ void printStateToSerial() {
   //Serial.print("      Target Position [encoder counts]: ");
   Serial.print("  TP: "); 
   Serial.print(targetPosition);
-
-  //Serial.print("      Position Error [encoder counts]: ");
+*/
+  Serial.print("      Position Error [encoder counts]: ");
   Serial.print("  PE: "); 
   Serial.print(positionError);
 
@@ -554,7 +596,7 @@ void printStateToSerial() {
   //Serial.print("      Velocity Error [encoder counts / seconds]: ");
   Serial.print("  VE: "); 
   Serial.print(velocityError);
-*/
+/**/
   //Serial.print("      Desired Output Voltage [Volt]: ");
   Serial.print("  DV: "); 
   Serial.print(desiredVoltage);
