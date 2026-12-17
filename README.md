@@ -1,6 +1,6 @@
 # Four-bar linkage
 
-Arduino Uno firmware for a motorized four-bar linkage that positions a solenoid-driven presser over three buttons. The controller homes against a limit switch, uses a quadrature encoder for position feedback, and drives the linkage to the position selected by a digital input.
+Arduino Uno firmware for a motorized four-bar linkage that positions a solenoid-driven presser over three button pairs. The controller homes against a limit switch, uses a quadrature encoder for position feedback, and drives the linkage to the position selected by a digital input.
 
 ## Build and upload
 
