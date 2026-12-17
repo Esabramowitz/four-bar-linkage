@@ -34,16 +34,19 @@ unsigned long previousVelCompTime = 0;
 //////////////////////////////////////////////
 
 constexpr long HOME_POSITION          = 0;
-constexpr long FIRST_BUTTON_POSITION  = 0;
-constexpr long SECOND_BUTTON_POSITION = -820;
-constexpr long THIRD_BUTTON_POSITION  = -1350;
+constexpr long FIRST_BUTTON_POSITION  = 00;
+constexpr long SECOND_BUTTON_POSITION = -825;
+constexpr long THIRD_BUTTON_POSITION  = -1340;
 
-constexpr long TARGET_BAND = 40;
+constexpr long TARGET_BAND1 = 2;
+constexpr long TARGET_BAND2 = 30;
+constexpr long TARGET_BAND3 = 0;
 
-constexpr float CALIBRATION_VOLTAGE = 6.0f;
+
+constexpr float CALIBRATION_VOLTAGE = 10.0f;
 
 constexpr unsigned long WAIT_TIME = 1000000;
-constexpr unsigned long HOMING_TIMEOUT = 10000000;
+constexpr unsigned long HOMING_TIMEOUT = 1000000000;
 
 unsigned long startWaitTime = 0;
 unsigned long startHomingTime = 0;
@@ -61,7 +64,24 @@ struct PIDGains {
 // Gain order: KP, KD, KI
 
 constexpr PIDGains GAINS_FIRST = {
-    0.0045f, 0.0001f, 0.003f
+    0.08f, 0.002f, 0.000f
+};
+
+constexpr PIDGains GAINS_SECOND_FROM_HOME = {
+    0.08f, 0.0045f, 0.001f
+};
+
+constexpr PIDGains GAINS_SECOND_FROM_FAR_END = {
+    0.08f, 0.0015f, 0.001f
+};
+
+constexpr PIDGains GAINS_THIRD = {
+    0.08f, 0.005f, 0.00f
+};
+
+/*
+constexpr PIDGains GAINS_FIRST = {
+    0.0045f, 0.00001f, 0.003f
 };
 
 constexpr PIDGains GAINS_SECOND_FROM_HOME = {
@@ -75,6 +95,8 @@ constexpr PIDGains GAINS_SECOND_FROM_FAR_END = {
 constexpr PIDGains GAINS_THIRD = {
     0.003f, 0.0f, 0.002f
 };
+*/
+
 
 PIDGains activeGains = GAINS_FIRST;
 
@@ -84,6 +106,7 @@ constexpr float BASE_CMD = 1.0f;
 constexpr long FRICTION_DEADBAND = 5;
 
 long targetPosition = HOME_POSITION;
+long activeBand = TARGET_BAND1;
 
 int activeTarget = 0;
 
@@ -122,8 +145,8 @@ constexpr int PIN_BUTTON_PRESS = A4;
 
 // Solenoid Control
 
-constexpr unsigned long PRESS_DURATION = 300000;
-constexpr unsigned long RETRACT_DURATION = 500000;
+constexpr unsigned long PRESS_DURATION = 150000;
+constexpr unsigned long RETRACT_DURATION = 100000;
 
 unsigned long pressStartTime = 0;
 
@@ -398,7 +421,7 @@ void loop() {
 
                 if (
                     abs(targetPosition - position)
-                        <= TARGET_BAND
+                        <= activeBand
                     && motorVelocity == 0.0f
                 ) {
 
@@ -461,7 +484,7 @@ void loop() {
     bool atTarget =
         state != CALIBRATE &&
         activeTarget != 0 &&
-        abs(position - targetPosition) <= TARGET_BAND;
+        abs(position - targetPosition) <= activeBand;
 
     if (!atTarget) {
         digitalWrite(PIN_BUTTON_PRESS, LOW);
@@ -559,6 +582,7 @@ void enterMovement(int newState, long position) {
         case FIRST_BUTTON:
 
             targetPosition = FIRST_BUTTON_POSITION;
+            activeBand = TARGET_BAND1;
 
             activeGains = GAINS_FIRST;
 
@@ -567,6 +591,7 @@ void enterMovement(int newState, long position) {
         case SECOND_BUTTON:
 
             targetPosition = SECOND_BUTTON_POSITION;
+            activeBand = TARGET_BAND2;
 
             // Select PID gains based on the initial
             // position relative to the second button.
@@ -588,6 +613,7 @@ void enterMovement(int newState, long position) {
         case THIRD_BUTTON:
 
             targetPosition = THIRD_BUTTON_POSITION;
+            activeBand = TARGET_BAND3;
 
             activeGains = GAINS_THIRD;
 
