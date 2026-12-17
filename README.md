@@ -2,6 +2,12 @@
 
 Arduino Uno firmware for a motorized four-bar linkage that positions a solenoid-driven presser over three button pairs. The controller homes against a limit switch, uses a quadrature encoder for position feedback, and drives the linkage to the position selected by a digital input.
 
+## Demo
+
+[Download the high-resolution demo video](docs/media/four-bar-linkage.mov).
+
+https://github.com/user-attachments/assets/f22aba71-5294-4902-ae8d-4d46f121356c
+
 ## Build and upload
 
 From the repository root, use the PlatformIO CLI to build the default firmware, upload it to a connected Uno, and open the serial monitor at 115200 baud.
